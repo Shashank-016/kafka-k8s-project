@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>System Metrics Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0f1117;
+      color: #d1d5db;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* ── Header ── */
+    header {
+      background: #1a1d27;
+      border-bottom: 1px solid #2d3748;
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+    header h1 { font-size: 1.2rem; font-weight: 700; color: #60a5fa; letter-spacing: 0.02em; }
+    .header-right { display: flex; align-items: center; gap: 16px; }
+    #alert-badge {
+      display: none;
+      background: #dc2626;
+      color: #fff;
+      border-radius: 20px;
+      padding: 3px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* ── Alert Banner ── */
+    #alert-banner {
+      display: none;
+      background: #450a0a;
+      border-bottom: 2px solid #dc2626;
+      color: #fca5a5;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+    }
+    #alert-banner strong { color: #f87171; }
+    #alert-banner button {
+      margin-left: auto;
+      background: #dc2626;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 4px 12px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    #alert-banner button:hover { background: #b91c1c; }
+    #alert-banner.hidden { display: none !important; }
+
+    /* ── Main content ── */
+    main { flex: 1; padding: 20px 24px; display: flex; flex-direction: column; gap: 20px; }
+
+    /* ── Gauge Cards ── */
+    .gauges {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .gauge-card {
+      background: #1a1d27;
+      border: 1px solid #2d3748;
+      border-radius: 12px;
+      padding: 20px 16px;
+      text-align: center;
+      transition: border-color 0.3s;
+    }
+    .gauge-card.ok    { border-color: #166534; }
+    .gauge-card.warn  { border-color: #854d0e; }
+    .gauge-card.crit  { border-color: #7f1d1d; }
+    .gauge-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #6b7280; margin-bottom: 8px; }
+    .gauge-value { font-size: 3rem; font-weight: 800; line-height: 1; }
+    .gauge-value.ok   { color: #4ade80; }
+    .gauge-value.warn { color: #facc15; }
+    .gauge-value.crit { color: #f87171; }
+    .gauge-pct { font-size: 1.2rem; font-weight: 400; color: #6b7280; }
+    .gauge-bar-track {
+      background: #2d3748;
+      border-radius: 99px;
+      height: 6px;
+      margin-top: 12px;
+      overflow: hidden;
+    }
+    .gauge-bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      transition: width 0.5s ease;
+    }
+    .gauge-bar-fill.ok   { background: #4ade80; }
+    .gauge-bar-fill.warn { background: #facc15; }
+    .gauge-bar-fill.crit { background: #f87171; }
+
+    /* ── Two-column layout ── */
+    .row { display: grid; grid-template-columns: 1fr 1.8fr; gap: 16px; }
+
+    /* ── Stats Panel ── */
+    .stats-card {
+      background: #1a1d27;
+      border: 1px solid #2d3748;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #6b7280; margin-bottom: 14px; }
+    .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .stat-item { }
+    .stat-label { font-size: 11px; color: #6b7280; }
+    .stat-value { font-size: 1.3rem; font-weight: 700; color: #e5e7eb; }
+    .stat-subvals { display: flex; gap: 10px; margin-top: 4px; }
+    .stat-sub { font-size: 11px; }
+    .stat-sub .lbl { color: #6b7280; }
+    .stat-sub .val { color: #9ca3af; }
+
+    /* ── Chart Card ── */
+    .chart-card {
+      background: #1a1d27;
+      border: 1px solid #2d3748;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .chart-container { position: relative; height: 200px; }
+
+    /* ── Table ── */
+    .table-card {
+      background: #1a1d27;
+      border: 1px solid #2d3748;
+      border-radius: 12px;
+      padding: 16px;
+      overflow: hidden;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    thead th {
+      text-align: left;
+      padding: 6px 10px;
+      color: #6b7280;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #2d3748;
+    }
+    tbody tr { border-bottom: 1px solid #1f2937; }
+    tbody tr:last-child { border-bottom: none; }
+    tbody td { padding: 7px 10px; color: #d1d5db; }
+    .sev-DEBUG    { color: #6b7280; }
+    .sev-INFO     { color: #60a5fa; }
+    .sev-WARNING  { color: #facc15; }
+    .sev-CRITICAL { color: #f87171; font-weight: 600; }
+
+    /* ── Alerts Table ── */
+    .alerts-section { }
+
+    /* ── Status bar ── */
+    footer {
+      background: #1a1d27;
+      border-top: 1px solid #2d3748;
+      padding: 8px 24px;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 12px;
+      color: #6b7280;
+    }
+    .status-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 6px;
+    }
+    .status-dot.connected    { background: #4ade80; }
+    .status-dot.disconnected { background: #f87171; }
+    .footer-item strong { color: #9ca3af; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>&#x1F4CA; System Metrics Monitor</h1>
+  <div class="header-right">
+    <span id="alert-badge" onclick="document.getElementById('alerts-section').scrollIntoView({behavior:'smooth'})">
+      &#9888; <span id="alert-badge-count">0</span> CRITICAL
+    </span>
+    <span style="color:#6b7280;font-size:12px;">Kafka + Kubernetes</span>
+  </div>
+</header>
+
+<div id="alert-banner" class="hidden">
+  <strong>&#9888; ALERT</strong>
+  <span id="alert-banner-text">Critical thresholds exceeded</span>
+  <button onclick="document.getElementById('alerts-section').scrollIntoView({behavior:'smooth'})">View Alerts</button>
+</div>
+
+<main>
+
+  <!-- ── Gauge Row ── -->
+  <div class="gauges">
+    <div class="gauge-card ok" id="cpu-card">
+      <div class="gauge-label">CPU Usage</div>
+      <div class="gauge-value ok" id="cpu-val">--<span class="gauge-pct">%</span></div>
+      <div class="gauge-bar-track"><div class="gauge-bar-fill ok" id="cpu-bar" style="width:0%"></div></div>
+    </div>
+    <div class="gauge-card ok" id="mem-card">
+      <div class="gauge-label">Memory Usage</div>
+      <div class="gauge-value ok" id="mem-val">--<span class="gauge-pct">%</span></div>
+      <div class="gauge-bar-track"><div class="gauge-bar-fill ok" id="mem-bar" style="width:0%"></div></div>
+    </div>
+    <div class="gauge-card ok" id="disk-card">
+      <div class="gauge-label">Disk Usage</div>
+      <div class="gauge-value ok" id="disk-val">--<span class="gauge-pct">%</span></div>
+      <div class="gauge-bar-track"><div class="gauge-bar-fill ok" id="disk-bar" style="width:0%"></div></div>
+    </div>
+  </div>
+
+  <!-- ── Stats + Chart ── -->
+  <div class="row">
+    <div class="stats-card">
+      <div class="card-title">Last 60 min averages</div>
+      <div class="stats-grid">
+        <div class="stat-item">
+          <div class="stat-label">Avg CPU</div>
+          <div class="stat-value" id="avg-cpu">--</div>
+          <div class="stat-subvals">
+            <span class="stat-sub"><span class="lbl">max </span><span class="val" id="max-cpu">--</span></span>
+            <span class="stat-sub"><span class="lbl">min </span><span class="val" id="min-cpu">--</span></span>
+          </div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-label">Avg Memory</div>
+          <div class="stat-value" id="avg-mem">--</div>
+          <div class="stat-subvals">
+            <span class="stat-sub"><span class="lbl">max </span><span class="val" id="max-mem">--</span></span>
+            <span class="stat-sub"><span class="lbl">min </span><span class="val" id="min-mem">--</span></span>
+          </div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-label">Avg Disk</div>
+          <div class="stat-value" id="avg-disk">--</div>
+          <div class="stat-subvals">
+            <span class="stat-sub"><span class="lbl">max </span><span class="val" id="max-disk">--</span></span>
+            <span class="stat-sub"><span class="lbl">min </span><span class="val" id="min-disk">--</span></span>
+          </div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-label">Samples</div>
+          <div class="stat-value" id="sample-count">--</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="chart-card">
+      <div class="card-title">CPU &amp; Memory — last 30 readings</div>
+      <div class="chart-container">
+        <canvas id="metricsChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Recent Metrics Table ── -->
+  <div class="table-card">
+    <div class="card-title">Recent readings (newest first)</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Timestamp</th>
+          <th>Severity</th>
+          <th>CPU %</th>
+          <th>Memory %</th>
+          <th>Disk %</th>
+        </tr>
+      </thead>
+      <tbody id="metrics-tbody">
+        <tr><td colspan="5" style="color:#4b5563;padding:16px 10px;">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ── Alerts Section ── -->
+  <div class="table-card" id="alerts-section">
+    <div class="card-title">Active Alerts</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Timestamp</th>
+          <th>Severity</th>
+          <th>Metric</th>
+          <th>Value</th>
+          <th>Threshold</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="alerts-tbody">
+        <tr><td colspan="6" style="color:#4b5563;padding:16px 10px;">No active alerts</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+</main>
+
+<footer>
+  <span>
+    <span class="status-dot disconnected" id="status-dot"></span>
+    <span id="conn-status">Connecting...</span>
+  </span>
+  <span><strong>Messages processed:</strong> <span id="total-messages">--</span></span>
+  <span><strong>Last update:</strong> <span id="last-update">--</span></span>
+  <span style="margin-left:auto;color:#374151;">Updates every 3s</span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

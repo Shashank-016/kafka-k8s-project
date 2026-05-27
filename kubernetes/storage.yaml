@@ -1,0 +1,30 @@
+# Shared persistent storage so consumer, API, and alerter all access the same SQLite file.
+# Uses hostPath — works on single-node Minikube. For multi-node replace with NFS/cloud PV.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: metrics-data-pv
+spec:
+  capacity:
+    storage: 512Mi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /mnt/data/kafka-metrics
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: metrics-data-pvc
+  namespace: kafka
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 512Mi
+  volumeName: metrics-data-pv
+  storageClassName: ""

@@ -102,8 +102,20 @@ def init_database(db_path: str) -> sqlite3.Connection:
             avg_memory        REAL
         );
 
+        CREATE TABLE IF NOT EXISTS alerts (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_severity TEXT    NOT NULL,
+            metric         TEXT    NOT NULL,
+            value          REAL    NOT NULL,
+            threshold      REAL    NOT NULL,
+            timestamp      DATETIME NOT NULL,
+            acknowledged   BOOLEAN DEFAULT 0
+        );
+
         CREATE INDEX IF NOT EXISTS idx_metrics_severity ON metrics(severity);
         CREATE INDEX IF NOT EXISTS idx_metrics_received_at ON metrics(received_at);
+        CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(alert_severity);
+        CREATE INDEX IF NOT EXISTS idx_alerts_ack ON alerts(acknowledged);
     """)
     conn.commit()
     log("INFO", f"Database initialised at {db_path}")

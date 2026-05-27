@@ -1,307 +1,342 @@
-# Kafka + Kubernetes Local Project
+# Kafka + Kubernetes System Monitoring
 
-A complete local demo of Apache Kafka running on Kubernetes, with a Python producer that
-ships real system metrics and a Python consumer that stores processed results in SQLite.
+A production-grade local demo of Apache Kafka on Kubernetes: real system metrics flow
+through an event-driven pipeline, get stored in SQLite, exposed via a REST API, visualised
+in a live web dashboard, and trigger threshold-based alerts.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         Minikube Cluster                            │
-│                                                                     │
-│  ┌────────────────┐    Kafka Topic     ┌────────────────────────┐  │
-│  │  kafka-producer │ ──"system-logs"──▶ │   kafka-consumer       │  │
-│  │  (Deployment)   │                   │   (Deployment)          │  │
-│  │                 │                   │                         │  │
-│  │  • psutil CPU   │                   │  • Filter by severity   │  │
-│  │  • memory / disk│                   │  • Aggregate stats      │  │
-│  │  • every 5s     │                   │  • Write to SQLite /data│  │
-│  └────────────────┘                   └────────────────────────┘  │
-│                                                                     │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │  Strimzi Kafka Cluster (kafka-cluster)                       │  │
-│  │                                                              │  │
-│  │  ┌─────────────┐   ┌────────────┐   ┌──────────────────┐   │  │
-│  │  │  ZooKeeper  │   │   Broker   │   │  Topic Operator   │   │  │
-│  │  │  (1 pod)    │   │  (1 pod)   │   │  (creates topics) │   │  │
-│  │  └─────────────┘   └────────────┘   └──────────────────┘   │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-│                                                                     │
-│  Namespace: kafka         ConfigMap: kafka-config                   │
-└─────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                       Minikube Cluster (namespace: kafka)                    │
+│                                                                              │
+│  ┌────────────────┐    "system-logs"    ┌──────────────────┐                │
+│  │ kafka-producer │ ─────────────────▶  │  kafka-consumer  │                │
+│  │                │                     │                  │──┐             │
+│  │  • CPU/Mem/Disk│    "system-logs"    └──────────────────┘  │ shared PVC  │
+│  │  • every 5 s   │ ─────────────────▶  ┌──────────────────┐  │             │
+│  └────────────────┘                     │  kafka-alerter   │  │             │
+│                                         │                  │──┤             │
+│  Kafka Cluster (Strimzi)                │  • Thresholds    │  │             │
+│  ┌──────────────────────────────┐       │  • Alerts→DB+Kfk │  │             │
+│  │ ZooKeeper │ Broker │ TopicOp │       └──────────────────┘  │             │
+│  └──────────────────────────────┘                              │             │
+│                                         ┌──────────────────┐  │             │
+│                                         │    kafka-api     │◀─┘             │
+│                                         │  Flask :5000     │                │
+│                                         │  /metrics/*      │                │
+│                                         │  /alerts/*       │                │
+│                                         │  /health         │                │
+│                                         └────────┬─────────┘                │
+│                                                  │ nginx proxy               │
+│                                         ┌────────▼─────────┐                │
+│                                         │ kafka-dashboard  │                │
+│                                         │  nginx :3000     │◀── browser     │
+│                                         │  Live charts     │                │
+│                                         │  Alert banners   │                │
+│                                         └──────────────────┘                │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### What Kafka does here
-Apache Kafka is a distributed message broker. The producer sends JSON messages
-(system metrics) to the `system-logs` topic. The consumer reads from that topic,
-processes messages independently, and stores results. They are fully decoupled —
-the producer doesn't know or care whether the consumer is running.
-
-### What Kubernetes does here
-Kubernetes orchestrates the containerised workloads. It schedules pods onto the
-Minikube node, restarts them on failure, injects config via ConfigMap, and provides
-internal DNS (`kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local`) so services
-discover each other without hardcoded IPs.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed component diagram.
 
 ---
 
-## Prerequisites
+## Tech Stack
 
-| Tool | Minimum Version | Check |
-|------|----------------|-------|
+| Layer | Technology |
+|-------|-----------|
+| Message broker | Apache Kafka (via Strimzi Operator) |
+| Orchestration | Kubernetes (Minikube) |
+| Producer | Python + psutil |
+| Consumer | Python + kafka-python |
+| Alerter | Python + kafka-python |
+| REST API | Python + Flask + flask-cors |
+| Dashboard | HTML/JS + Chart.js + nginx |
+| Storage | SQLite (WAL mode, shared PVC) |
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+| Tool | Minimum | Check |
+|------|---------|-------|
 | Docker Desktop | 24.x | `docker --version` |
 | Minikube | 1.32+ | `minikube version` |
 | kubectl | 1.28+ | `kubectl version --client` |
-| Git | any | `git --version` |
-| Python | 3.10+ (local dev only) | `python --version` |
 
-**Windows users:** Ensure Docker Desktop is running before starting Minikube.
+**Windows:** Ensure Docker Desktop is running before starting Minikube.
 
----
-
-## Quick Start (5 commands)
+### 3 commands to get running
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/<your-username>/kafka-k8s-project.git
-cd kafka-k8s-project
+# 1. Start Minikube with enough resources
+minikube start --cpus=4 --memory=4096 --driver=docker
 
-# 2. Make scripts executable
-chmod +x scripts/*.sh
-
-# 3. Install Minikube + Strimzi + Kafka (one-time setup, ~5 min)
+# 2. One-time cluster setup (Strimzi operator + Kafka cluster, ~5 min)
 ./scripts/setup.sh
 
-# 4. Build images and deploy producer/consumer (~2 min)
+# 3. Build images and deploy all 5 services (~3 min)
 ./scripts/deploy.sh
+```
 
-# 5. Watch it work
-kubectl logs -f -l app=kafka-producer -n kafka
+### Access the dashboard
+
+```bash
+kubectl port-forward svc/kafka-dashboard 3000:3000 -n kafka
+# Open http://localhost:3000
 ```
 
 ---
 
-## Step-by-Step Local Setup
+## Features
 
-### Step 1 — Install Minikube
+### Producer
+- Reads real CPU, memory, disk, and network stats via `psutil`
+- Assigns severity (DEBUG / INFO / WARNING / CRITICAL) based on thresholds
+- Publishes structured JSON to Kafka `system-logs` topic every 5 seconds
+- Graceful shutdown on SIGTERM (Kubernetes pod lifecycle)
 
-**macOS:**
-```bash
-brew install minikube
+### Consumer
+- Subscribes to `system-logs` with consumer group `system-logs-processor`
+- Filters messages below `MIN_SEVERITY` (configurable)
+- Stores metrics + processing stats in SQLite with WAL mode
+- Logs rolling 30-second averages every `STATS_INTERVAL_SECONDS`
+
+### REST API
+```
+GET  /health                       → database connectivity check
+GET  /metrics/latest?limit=N       → last N readings (newest first)
+GET  /metrics/stats?minutes=N      → avg/max/min CPU, memory, disk
+GET  /metrics/summary              → current values + total count + alert count
+GET  /alerts?status=unacknowledged → active alerts
+GET  /alerts/history?limit=N       → full alert history
+POST /alerts/acknowledge/:id       → mark alert acknowledged
 ```
 
-**Linux:**
-```bash
-curl -Lo minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
-sudo install minikube /usr/local/bin/
-```
+### Dashboard
+- Live CPU, Memory, Disk gauges with color coding (green/yellow/red)
+- 60-minute stats panel (average, max, min)
+- Chart.js line chart: CPU + Memory over last 30 readings
+- Sortable metrics table (last 20 readings)
+- Alert banner with acknowledge button
+- Auto-updates every 3 seconds via nginx proxy (single port-forward)
 
-**Windows (PowerShell as Admin):**
-```powershell
-winget install Kubernetes.minikube
-```
+### Alerter
+Watches `system-logs` on its own consumer group and fires alerts when:
 
-### Step 2 — Start Minikube
+| Severity | CPU | Memory | Disk |
+|----------|-----|--------|------|
+| INFO | > 50% | > 60% | > 70% |
+| WARNING | > 70% | > 75% | > 85% |
+| CRITICAL | > 85% | > 90% | > 95% |
 
-```bash
-minikube start --cpus=4 --memory=4096 --driver=docker
-minikube status   # should show: Running
-```
-
-### Step 3 — Install Strimzi Operator
-
-```bash
-kubectl create namespace kafka
-kubectl create -f https://strimzi.io/install/latest?namespace=kafka -n kafka
-kubectl wait deployment/strimzi-cluster-operator -n kafka \
-  --for=condition=Available --timeout=180s
-```
-
-### Step 4 — Deploy Kafka Cluster
-
-```bash
-kubectl apply -f kubernetes/kafka-cluster.yaml -n kafka
-# Wait ~3 minutes for Kafka to be ready
-kubectl wait kafka/kafka-cluster -n kafka --for=condition=Ready --timeout=300s
-```
-
-### Step 5 — Build and Deploy Applications
-
-```bash
-# Build Docker images
-docker build -t kafka-producer:latest producer/
-docker build -t kafka-consumer:latest consumer/
-
-# Load into Minikube's local image store (no registry needed)
-minikube image load kafka-producer:latest
-minikube image load kafka-consumer:latest
-
-# Deploy
-kubectl apply -f kubernetes/configmap.yaml -n kafka
-kubectl apply -f kubernetes/producer-deployment.yaml -n kafka
-kubectl apply -f kubernetes/consumer-deployment.yaml -n kafka
-```
+Each alert is written to the shared SQLite `alerts` table and published to the
+Kafka `alerts` topic for downstream consumers.
 
 ---
 
-## Monitoring & Verification
+## API Documentation
 
-### Check all pods are running
+### `GET /health`
 ```bash
-kubectl get pods -n kafka
-# Expected output:
-# NAME                                          READY   STATUS    RESTARTS
-# kafka-cluster-entity-operator-xxx             3/3     Running   0
-# kafka-cluster-kafka-0                         1/1     Running   0
-# kafka-cluster-zookeeper-0                     1/1     Running   0
-# kafka-consumer-xxx                            1/1     Running   0
-# kafka-producer-xxx                            1/1     Running   0
-# strimzi-cluster-operator-xxx                  1/1     Running   0
+curl http://localhost:5000/health
+```
+```json
+{"status": "ok", "database": "connected", "timestamp": "2024-01-15T10:00:00Z"}
 ```
 
-### Stream producer logs
+### `GET /metrics/latest?limit=5`
 ```bash
-kubectl logs -f -l app=kafka-producer -n kafka
+curl "http://localhost:5000/metrics/latest?limit=5"
+```
+```json
+[
+  {"id": 1042, "received_at": "2024-01-15T10:05:00Z", "severity": "INFO",
+   "cpu_percent": 35.1, "memory_percent": 47.2, "disk_percent": 12.0},
+  ...
+]
 ```
 
-### Stream consumer logs
+### `GET /metrics/stats?minutes=10`
 ```bash
-kubectl logs -f -l app=kafka-consumer -n kafka
+curl "http://localhost:5000/metrics/stats?minutes=10"
+```
+```json
+{"avg_cpu": 28.4, "max_cpu": 55.2, "min_cpu": 8.1,
+ "avg_memory": 46.3, "max_memory": 48.1, "min_memory": 44.9,
+ "sample_count": 120, "window_minutes": 10}
 ```
 
-### Manually produce a test message
+### `GET /metrics/summary`
 ```bash
-# Open an interactive shell on the Kafka broker pod
-kubectl exec -it kafka-cluster-kafka-0 -n kafka -- bash
-
-# Inside the pod:
-bin/kafka-console-producer.sh \
-  --bootstrap-server localhost:9092 \
-  --topic system-logs
-# Type: {"message_id":"test-001","severity":"WARNING","cpu_percent":88}
-# Press Ctrl+D when done
+curl http://localhost:5000/metrics/summary
+```
+```json
+{"current_cpu": 35.1, "current_memory": 47.2, "current_disk": 12.0,
+ "total_messages": 5432, "alerts_count": 3}
 ```
 
-### Manually consume messages
+### `GET /alerts`
 ```bash
-kubectl exec -it kafka-cluster-kafka-0 -n kafka -- \
-  bin/kafka-console-consumer.sh \
-  --bootstrap-server localhost:9092 \
-  --topic system-logs \
-  --from-beginning \
-  --max-messages 5
+curl http://localhost:5000/alerts
+```
+```json
+[{"id": 7, "alert_severity": "CRITICAL", "metric": "cpu",
+  "value": 92.3, "threshold": 85.0, "timestamp": "2024-...", "acknowledged": 0}]
 ```
 
-### Verify Kafka topic partitions
+### `POST /alerts/acknowledge/7`
 ```bash
-kubectl exec -it kafka-cluster-kafka-0 -n kafka -- \
-  bin/kafka-topics.sh \
-  --bootstrap-server localhost:9092 \
-  --describe \
-  --topic system-logs
+curl -X POST http://localhost:5000/alerts/acknowledge/7
 ```
-
-### Query the SQLite database
-```bash
-CONSUMER_POD=$(kubectl get pod -n kafka -l app=kafka-consumer -o jsonpath='{.items[0].metadata.name}')
-
-# List tables
-kubectl exec -it "$CONSUMER_POD" -n kafka -- sqlite3 /data/metrics.db ".tables"
-
-# Recent metrics
-kubectl exec -it "$CONSUMER_POD" -n kafka -- \
-  sqlite3 /data/metrics.db \
-  "SELECT received_at, severity, cpu_percent, memory_percent FROM metrics ORDER BY id DESC LIMIT 10;"
-
-# Stats history
-kubectl exec -it "$CONSUMER_POD" -n kafka -- \
-  sqlite3 /data/metrics.db \
-  "SELECT recorded_at, messages_received, messages_stored, avg_cpu, avg_memory FROM processing_stats;"
-
-# Severity breakdown
-kubectl exec -it "$CONSUMER_POD" -n kafka -- \
-  sqlite3 /data/metrics.db \
-  "SELECT severity, COUNT(*) as count FROM metrics GROUP BY severity;"
-```
-
----
-
-## Expected Output
-
-### Producer (every 5 seconds)
-```
-[2024-01-15T10:00:05Z] [INFO]  === Kafka Producer Starting ===
-[2024-01-15T10:00:05Z] [INFO]  Bootstrap servers: ['kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092']
-[2024-01-15T10:00:05Z] [INFO]  Connected to Kafka brokers: [...]
-[2024-01-15T10:00:06Z] [INFO]  Sending: severity=INFO cpu=12.3% mem=45.6%
-[2024-01-15T10:00:11Z] [INFO]  Sending: severity=DEBUG cpu=8.1% mem=44.9%
-[2024-01-15T10:00:35Z] [INFO]  STATS | sent=6 failed=0 uptime=30.0s rate=0.20 msg/s
-```
-
-### Consumer (processing messages)
-```
-[2024-01-15T10:00:07Z] [INFO]  === Kafka Consumer Starting ===
-[2024-01-15T10:00:07Z] [INFO]  Connected to Kafka | topic=system-logs group=system-logs-processor
-[2024-01-15T10:00:07Z] [INFO]  Database initialised at /data/metrics.db
-[2024-01-15T10:00:08Z] [INFO]  Processing msg_id=a1b2c3d4... severity=INFO cpu=12.3% mem=45.6%
-[2024-01-15T10:00:37Z] [INFO]  STATS | received=6 stored=6 filtered=0 errors=0 uptime=30s |
-                                severity breakdown: DEBUG=2 INFO=3 WARNING=1 CRITICAL=0 |
-                                avg_cpu=10.5% avg_mem=45.2%
+```json
+{"status": "ok", "alert_id": 7}
 ```
 
 ---
 
 ## Configuration
 
-All settings are in `kubernetes/configmap.yaml`. Edit and re-apply to change behaviour:
+All settings live in `kubernetes/configmap.yaml`. Re-apply and rollout restart to change:
+
+```bash
+kubectl apply -f kubernetes/configmap.yaml -n kafka
+kubectl rollout restart deployment/kafka-producer kafka-consumer kafka-alerter -n kafka
+```
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka-cluster-kafka-bootstrap...` | Broker address |
-| `KAFKA_TOPIC` | `system-logs` | Topic name |
+| `KAFKA_TOPIC` | `system-logs` | Metrics topic |
 | `PRODUCE_INTERVAL_SECONDS` | `5` | How often producer sends |
 | `STATS_INTERVAL_SECONDS` | `30` | Consumer stats logging interval |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-| `MIN_SEVERITY` | `DEBUG` | Filter messages below this severity |
-
-Re-apply after editing:
-```bash
-kubectl apply -f kubernetes/configmap.yaml -n kafka
-kubectl rollout restart deployment/kafka-producer kafka-consumer -n kafka
-```
+| `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `MIN_SEVERITY` | `DEBUG` | Drop messages below this level |
 
 ---
 
-## Scaling
+## Testing & Commands
 
-### Add more consumer replicas (consumer group)
+See [TESTING.md](TESTING.md) for the full step-by-step guide. Quick reference:
+
 ```bash
+# All pods
+kubectl get pods -n kafka
+
+# Stream all service logs
+kubectl logs -f -l app=kafka-producer  -n kafka
+kubectl logs -f -l app=kafka-consumer  -n kafka
+kubectl logs -f -l app=kafka-alerter   -n kafka
+kubectl logs -f -l app=kafka-api       -n kafka
+
+# API endpoints (requires port-forward on 5000)
+curl http://localhost:5000/health
+curl "http://localhost:5000/metrics/latest?limit=5"
+curl "http://localhost:5000/metrics/stats?minutes=10"
+curl http://localhost:5000/alerts
+
+# Database inspection
+API_POD=$(kubectl get pod -n kafka -l app=kafka-api -o jsonpath='{.items[0].metadata.name}')
+kubectl exec -it "$API_POD" -n kafka -- sqlite3 /data/metrics.db ".tables"
+kubectl exec -it "$API_POD" -n kafka -- sqlite3 /data/metrics.db \
+  "SELECT received_at, severity, cpu_percent FROM metrics ORDER BY id DESC LIMIT 10;"
+kubectl exec -it "$API_POD" -n kafka -- sqlite3 /data/metrics.db \
+  "SELECT * FROM alerts ORDER BY id DESC LIMIT 10;"
+
+# Scale consumer
 kubectl scale deployment kafka-consumer --replicas=3 -n kafka
-# Kafka will rebalance the 3 partitions across 3 consumer instances
-kubectl get pods -n kafka -l app=kafka-consumer
-```
 
-### Add a second broker to the Kafka cluster
-Edit `kubernetes/kafka-cluster.yaml`: change `kafka.replicas: 1` to `2`, then:
-```bash
-kubectl apply -f kubernetes/kafka-cluster.yaml -n kafka
-kubectl get pods -n kafka -w  # Watch the new broker pod come up
+# Restart a service
+kubectl rollout restart deployment/kafka-api -n kafka
+
+# Force-trigger alert (insert test data)
+kubectl exec -it "$API_POD" -n kafka -- sqlite3 /data/metrics.db \
+  "INSERT INTO alerts (alert_severity,metric,value,threshold,timestamp)
+   VALUES ('CRITICAL','cpu',92.5,85.0,datetime('now'));"
+
+# Kafka topic info
+kubectl exec -it kafka-cluster-kafka-0 -n kafka -- \
+  bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+
+# Consumer group lag
+kubectl exec -it kafka-cluster-kafka-0 -n kafka -- \
+  bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --describe --group system-logs-processor
 ```
 
 ---
 
-## Cleanup
+## Kubernetes Concepts Explained
 
-```bash
-./scripts/cleanup.sh
-# Or step-by-step:
-kubectl delete deployment kafka-producer kafka-consumer -n kafka
-kubectl delete kafka kafka-cluster -n kafka
-kubectl delete namespace kafka
-minikube stop
-```
+### Deployments
+Each service (producer, consumer, api, dashboard, alerter) is a `Deployment`.
+Kubernetes ensures the desired replica count is always running — if a pod crashes,
+it's automatically restarted. The `spec.template` describes the pod: which container
+image to run, how much CPU/memory to allocate, and what environment variables to inject.
+
+### ConfigMap
+`kafka-config` stores shared configuration (broker URL, topic name, etc.) separately
+from the application code. Both producer and consumer reference it via `envFrom`.
+This means you can change Kafka settings without rebuilding Docker images — just
+`kubectl apply` the updated ConfigMap and rollout restart.
+
+### Services (ClusterIP)
+`kafka-api` and `kafka-dashboard` each have a `Service` of type `ClusterIP`. This gives
+them a stable internal DNS name (`kafka-api.kafka.svc.cluster.local`) and load-balances
+traffic to all matching pods. Pods find each other by name, not IP address.
+
+### PersistentVolumeClaim (PVC)
+`metrics-data-pvc` gives consumer, api, and alerter a shared directory backed by a
+`hostPath` on the Minikube node. Unlike `emptyDir` (pod-local, lost on delete),
+this volume survives pod restarts. All three pods mount it at `/data` and share
+the same `metrics.db` file — safe because SQLite WAL mode allows multiple concurrent
+readers and serialises writes.
+
+### Init Containers
+The producer and alerter pods have an init container (`wait-for-kafka`) that polls
+Kafka's port with `nc` until it responds. The main container starts only after the
+init container exits 0. This solves the chicken-and-egg startup ordering problem
+without complex retry logic in application code.
+
+---
+
+## What I Learned
+
+### Kafka
+- **Topics** are append-only, partitioned logs. Producers write; consumers read at their
+  own pace with committed offsets. The producer and consumer are fully decoupled.
+- **Consumer groups** allow horizontal scaling: multiple consumers share partitions.
+  Two groups (consumer + alerter) each get a full copy of every message.
+- **At-least-once delivery** means messages can be redelivered. `INSERT OR IGNORE` on
+  the unique `message_id` field makes the consumer idempotent.
+- **WAL replication** (`acks=all`) ensures the leader doesn't ack a message until the
+  in-sync replicas have written it — critical for durability.
+
+### Kubernetes
+- **Reconciliation loop**: Kubernetes controllers continuously compare actual state to
+  desired state and act to close the gap. Deployments, Services, and PVCs all work this way.
+- **DNS-based service discovery**: `kafka-api.kafka.svc.cluster.local` resolves to the
+  ClusterIP — pods never need to know each other's IP addresses.
+- **Pod lifecycle hooks** (SIGTERM + graceful shutdown) let containers flush buffers and
+  close connections before being killed. Both consumer and alerter handle SIGTERM.
+- **Resource limits** prevent a runaway pod from starving the Minikube node.
+
+### Event-Driven Architecture
+- Producers and consumers are independently deployable and scalable.
+- Adding the alerter required zero changes to the producer or consumer.
+- The Kafka topic acts as a durable buffer — if the alerter restarts, it resumes from
+  its last committed offset and processes any missed messages.
+
+### Microservices Pattern
+- Each service has a single responsibility (produce / consume / alert / serve API / render UI).
+- Services communicate via Kafka (async) or HTTP (sync, internal only).
+- The shared SQLite PVC is a pragmatic simplification for a single-node demo; in production
+  this would be a proper database like PostgreSQL with a ClusterIP service.
 
 ---
 
@@ -309,32 +344,39 @@ minikube stop
 
 | Symptom | Likely Cause | Fix |
 |---------|-------------|-----|
-| Producer pod in `CrashLoopBackOff` | Kafka not ready yet | Init container retries; wait 2 min |
-| `NoBrokersAvailable` in logs | Wrong bootstrap address | Check ConfigMap DNS name |
-| Consumer not processing messages | Topic doesn't exist | Check `kubectl get kafkatopic -n kafka` |
-| `ImagePullBackOff` | Image not in Minikube | Run `minikube image load kafka-producer:latest` |
-| Strimzi operator pending | Insufficient cluster memory | Restart Minikube with `--memory=6144` |
-| SQLite empty | Consumer filtered all messages | Lower `MIN_SEVERITY` to `DEBUG` |
+| Pod in `CrashLoopBackOff` | Kafka not ready | Init container retries; wait 2–3 min |
+| `NoBrokersAvailable` | Wrong bootstrap address | Check ConfigMap DNS name |
+| API returns 404 on `/metrics/stats` | No data yet | Wait 1 min for producer to send |
+| `ImagePullBackOff` | Image not loaded into Minikube | `minikube image load <image>:latest` |
+| PVC stays in `Pending` | storage.yaml not applied | `kubectl apply -f kubernetes/storage.yaml` |
+| Dashboard shows "API Disconnected" | kafka-api pod not ready | `kubectl get pods -n kafka` |
+| Alert table empty | Metrics below thresholds | Insert test alert (see TESTING.md §5) |
+| SQLite locked errors | Concurrent writes | Already handled by WAL + 30s timeout |
 
 ---
 
-## What I Learned / Key Concepts
+## Next Steps / Extensions
 
-### Kafka
-- **Topics** are the fundamental unit — like a named, ordered log. Producers append, consumers read.
-- **Partitions** allow parallel consumption; each partition is consumed by one consumer in a group.
-- **Consumer groups** provide load-balancing and fault tolerance across consumer instances.
-- **Offsets** track where each consumer group is — Kafka retains messages independently of consumption.
-- **At-least-once delivery** means a message may be delivered more than once (we handle this with `INSERT OR IGNORE` on the unique `message_id`).
+- **Deploy to AWS EKS** — replace hostPath PV with an EBS-backed PVC; push images to ECR
+- **Add Prometheus + Grafana** — annotate pods with `/metrics` endpoint; import dashboards
+- **Multi-node Kafka cluster** — increase `kafka.replicas` to 3 in `kafka-cluster.yaml`
+- **Machine learning anomaly detection** — train on rolling baselines; replace static thresholds
+- **Persistent alert routing** — forward Kafka `alerts` topic to PagerDuty / Slack webhook
+- **Authentication** — add JWT middleware to the Flask API; protect the dashboard with nginx auth
+- **Horizontal Pod Autoscaler** — scale consumer replicas based on Kafka consumer lag metric
 
-### Kubernetes
-- **Deployments** describe desired state; the controller reconciles actual state to match.
-- **Pods** are the atomic unit — one or more containers sharing a network and storage.
-- **ConfigMaps** decouple configuration from application code.
-- **Init containers** solve the startup ordering problem (wait for Kafka before starting the app).
-- **Internal DNS** (`service.namespace.svc.cluster.local`) lets pods find each other by name.
-- **emptyDir volumes** provide ephemeral storage scoped to the pod lifecycle.
+---
 
-### Strimzi
-- A Kubernetes **Operator** that understands Kafka — you describe what you want (CRD), the operator reconciles it.
-- Manages Kafka upgrades, config changes, and topic lifecycle declaratively.
+## Cleanup
+
+```bash
+./scripts/cleanup.sh
+# Or manually:
+kubectl delete deployment kafka-producer kafka-consumer kafka-api kafka-dashboard kafka-alerter -n kafka
+kubectl delete service kafka-api kafka-dashboard -n kafka
+kubectl delete pvc metrics-data-pvc -n kafka
+kubectl delete pv metrics-data-pv
+kubectl delete kafka kafka-cluster -n kafka
+kubectl delete namespace kafka
+minikube stop
+```

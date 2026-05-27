@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-api
+  namespace: kafka
+  labels:
+    app: kafka-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-api
+  template:
+    metadata:
+      labels:
+        app: kafka-api
+    spec:
+      containers:
+        - name: api
+          image: kafka-api:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 5000
+          env:
+            - name: DATABASE_PATH
+              value: /data/metrics.db
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: data-volume
+              mountPath: /data
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: data-volume
+          persistentVolumeClaim:
+            claimName: metrics-data-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-api
+  namespace: kafka
+spec:
+  selector:
+    app: kafka-api
+  ports:
+    - port: 5000
+      targetPort: 5000
+  type: ClusterIP

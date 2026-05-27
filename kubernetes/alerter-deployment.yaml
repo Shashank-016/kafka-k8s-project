@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-alerter
+  namespace: kafka
+  labels:
+    app: kafka-alerter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-alerter
+  template:
+    metadata:
+      labels:
+        app: kafka-alerter
+    spec:
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Alerter waiting for Kafka..."
+              until nc -z kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local 9092; do
+                echo "  kafka not ready, sleeping 5s..."; sleep 5
+              done
+              echo "Kafka is ready — starting alerter"
+      containers:
+        - name: alerter
+          image: kafka-alerter:latest
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: kafka-config
+          env:
+            - name: DB_PATH
+              value: /data/metrics.db
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: data-volume
+              mountPath: /data
+      volumes:
+        - name: data-volume
+          persistentVolumeClaim:
+            claimName: metrics-data-pvc
