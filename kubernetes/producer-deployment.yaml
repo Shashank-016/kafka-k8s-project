@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-producer
+  namespace: kafka
+  labels:
+    app: kafka-producer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-producer
+  template:
+    metadata:
+      labels:
+        app: kafka-producer
+    spec:
+      # Ensure producer starts only after Kafka is likely ready
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for Kafka bootstrap service..."
+              until nc -z kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local 9092; do
+                echo "  kafka not ready, sleeping 5s..."; sleep 5
+              done
+              echo "Kafka is ready!"
+      containers:
+        - name: producer
+          # Built locally and loaded into Minikube via 'minikube image load'
+          image: kafka-producer:latest
+          imagePullPolicy: Never          # Use the locally loaded image
+          envFrom:
+            - configMapRef:
+                name: kafka-config
+          env:
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name   # Pod name as hostname
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          # Liveness probe restarts the container if the process hangs
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import psutil; psutil.cpu_percent()"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3

@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-consumer
+  namespace: kafka
+  labels:
+    app: kafka-consumer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-consumer
+  template:
+    metadata:
+      labels:
+        app: kafka-consumer
+    spec:
+      initContainers:
+        - name: wait-for-kafka
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for Kafka bootstrap service..."
+              until nc -z kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local 9092; do
+                echo "  kafka not ready, sleeping 5s..."; sleep 5
+              done
+              echo "Kafka is ready!"
+      containers:
+        - name: consumer
+          image: kafka-consumer:latest
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: kafka-config
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          volumeMounts:
+            # SQLite database lives here — persists across restarts within pod lifecycle
+            - name: data-volume
+              mountPath: /data
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import sqlite3; sqlite3.connect('/data/metrics.db')"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+      volumes:
+        # emptyDir is ephemeral — data is lost when the pod is deleted.
+        # For production, replace with a PersistentVolumeClaim.
+        - name: data-volume
+          emptyDir: {}

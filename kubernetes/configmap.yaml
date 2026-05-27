@@ -1,0 +1,17 @@
+# ConfigMap centralises all Kafka connection settings.
+# Both producer and consumer pods reference this instead of hardcoding values.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: kafka
+data:
+  # Internal Kubernetes DNS name for the Kafka bootstrap service created by Strimzi
+  KAFKA_BOOTSTRAP_SERVERS: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+  KAFKA_TOPIC: "system-logs"
+  KAFKA_CONSUMER_GROUP: "system-logs-processor"
+  PRODUCE_INTERVAL_SECONDS: "5"
+  STATS_INTERVAL_SECONDS: "30"
+  LOG_LEVEL: "INFO"
+  MIN_SEVERITY: "DEBUG"
+  DB_PATH: "/data/metrics.db"
